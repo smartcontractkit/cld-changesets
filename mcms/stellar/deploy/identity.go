@@ -16,10 +16,11 @@ import (
 	"github.com/smartcontractkit/cld-changesets/internal/semvers"
 )
 
-const (
-	deploymentSaltDomain             = "chainlink:stellar:mcms"
-	maxDeploymentSaltAttempts uint32 = 1024
-)
+const deploymentSaltDomain = "chainlink:stellar:mcms"
+
+// initializedKey is the instance storage key the MCMS and Timelock
+// constructors set through Initializable::init.
+const initializedKey = xdr.ScSymbol("INIT")
 
 type ledgerEntryReader interface {
 	GetLedgerEntries(ctx context.Context, request protocolrpc.GetLedgerEntriesRequest) (protocolrpc.GetLedgerEntriesResponse, error)
@@ -28,17 +29,17 @@ type ledgerEntryReader interface {
 type deploymentIdentity struct {
 	Salt       [32]byte
 	ContractID string
-	Attempt    uint32
 	Existing   bool
 }
 
 type contractInstanceIdentity struct {
-	Exists   bool
-	IsWASM   bool
-	WASMHash xdr.Hash
+	Exists      bool
+	IsWASM      bool
+	WASMHash    xdr.Hash
+	Initialized bool
 }
 
-func deriveDeploymentSalt(contractType cldf.ContractType, qualifier string, attempt uint32) [32]byte {
+func deriveDeploymentSalt(contractType cldf.ContractType, qualifier string) [32]byte {
 	input := fmt.Sprintf(
 		"%s:%s:%s:%s",
 		deploymentSaltDomain,
@@ -46,10 +47,6 @@ func deriveDeploymentSalt(contractType cldf.ContractType, qualifier string, atte
 		qualifier,
 		semvers.V1_0_0.String(),
 	)
-
-	if attempt > 0 {
-		input = fmt.Sprintf("%s:%d", input, attempt)
-	}
 
 	return sha256.Sum256([]byte(input))
 }
@@ -124,54 +121,47 @@ func resolveDeploymentIdentity(
 		return deploymentIdentity{}, errors.New("resolve Stellar deployment identity: WASM is empty")
 	}
 
-	expectedWASMHash := xdr.Hash(sha256.Sum256(wasm))
-
-	for attempt := range maxDeploymentSaltAttempts {
-		salt := deriveDeploymentSalt(contractType, qualifier, attempt)
-		contractID, err := computeContractID(networkPassphrase, deployerAddress, salt)
-		if err != nil {
-			return deploymentIdentity{}, fmt.Errorf(
-				"resolve Stellar deployment identity for %s attempt %d: %w",
-				contractType,
-				attempt,
-				err,
-			)
-		}
-
-		instance, err := readContractInstanceIdentity(ctx, reader, contractID)
-		if err != nil {
-			return deploymentIdentity{}, fmt.Errorf(
-				"resolve Stellar deployment identity for %s at %s: %w",
-				contractType,
-				contractID,
-				err,
-			)
-		}
-
-		if !instance.Exists {
-			return deploymentIdentity{
-				Salt:       salt,
-				ContractID: contractID,
-				Attempt:    attempt,
-			}, nil
-		}
-
-		if instance.IsWASM && instance.WASMHash == expectedWASMHash {
-			return deploymentIdentity{
-				Salt:       salt,
-				ContractID: contractID,
-				Attempt:    attempt,
-				Existing:   true,
-			}, nil
-		}
+	salt := deriveDeploymentSalt(contractType, qualifier)
+	contractID, err := computeContractID(networkPassphrase, deployerAddress, salt)
+	if err != nil {
+		return deploymentIdentity{}, fmt.Errorf("resolve Stellar deployment identity for %s: %w", contractType, err)
 	}
 
-	return deploymentIdentity{}, fmt.Errorf(
-		"resolve Stellar deployment identity for %s with qualifier %q: exhausted %d deterministic salt attempts",
-		contractType,
-		qualifier,
-		maxDeploymentSaltAttempts,
-	)
+	instance, err := readContractInstanceIdentity(ctx, reader, contractID)
+	if err != nil {
+		return deploymentIdentity{}, fmt.Errorf(
+			"resolve Stellar deployment identity for %s at %s: %w",
+			contractType,
+			contractID,
+			err,
+		)
+	}
+
+	identity := deploymentIdentity{Salt: salt, ContractID: contractID, Existing: instance.Exists}
+	if !instance.Exists {
+		return identity, nil
+	}
+
+	// Another salt would silently fork the qualifier's address, so a conflict
+	// is resolved with another deployer instead.
+	if !instance.IsWASM || instance.WASMHash != xdr.Hash(sha256.Sum256(wasm)) {
+		return deploymentIdentity{}, fmt.Errorf(
+			"resolve Stellar deployment identity for %s with qualifier %q: %s runs different WASM; deploy with another deployer",
+			contractType,
+			qualifier,
+			contractID,
+		)
+	}
+	if !instance.Initialized {
+		return deploymentIdentity{}, fmt.Errorf(
+			"resolve Stellar deployment identity for %s with qualifier %q: %s is not initialized; deploy with another deployer",
+			contractType,
+			qualifier,
+			contractID,
+		)
+	}
+
+	return identity, nil
 }
 
 func readContractInstanceIdentity(
@@ -270,10 +260,25 @@ func readContractInstanceIdentity(
 	}
 
 	return contractInstanceIdentity{
-		Exists:   true,
-		IsWASM:   true,
-		WASMHash: wasmHash,
+		Exists:      true,
+		IsWASM:      true,
+		WASMHash:    wasmHash,
+		Initialized: hasSymbolKey(instance.Storage, initializedKey),
 	}, nil
+}
+
+func hasSymbolKey(storage *xdr.ScMap, key xdr.ScSymbol) bool {
+	if storage == nil {
+		return false
+	}
+
+	for _, entry := range *storage {
+		if symbol, ok := entry.Key.GetSym(); ok && symbol == key {
+			return true
+		}
+	}
+
+	return false
 }
 
 func contractScAddress(contractID string) (xdr.ScAddress, error) {

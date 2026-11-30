@@ -18,8 +18,8 @@ import (
 
 var seqDeployMCMSWithTimelock = operations.NewSequence(
 	"seq-stellar-deploy-mcms-with-timelock",
-	&semvers.V1_0_0,
-	"Deploys and initializes three Stellar MCMS contracts and one timelock",
+	&semvers.V2_0_0,
+	"Creates three Stellar MCMS contracts and one timelock through their constructors",
 	runStellarDeployMCMSWithTimelock,
 )
 
@@ -63,7 +63,7 @@ func runStellarDeployMCMSWithTimelock(
 		in.Config.Proposer,
 	)
 	if err != nil {
-		return out, fmt.Errorf("deploy/initialize Stellar proposer MCMS: %w", err)
+		return out, fmt.Errorf("deploy Stellar proposer MCMS: %w", err)
 	}
 	if discovered {
 		out.Metadata.Addresses = append(out.Metadata.Addresses, proposer)
@@ -79,7 +79,7 @@ func runStellarDeployMCMSWithTimelock(
 		in.Config.Canceller,
 	)
 	if err != nil {
-		return out, fmt.Errorf("deploy/initialize Stellar canceller MCMS: %w", err)
+		return out, fmt.Errorf("deploy Stellar canceller MCMS: %w", err)
 	}
 	if discovered {
 		out.Metadata.Addresses = append(out.Metadata.Addresses, canceller)
@@ -95,7 +95,7 @@ func runStellarDeployMCMSWithTimelock(
 		in.Config.Bypasser,
 	)
 	if err != nil {
-		return out, fmt.Errorf("deploy/initialize Stellar bypasser MCMS: %w", err)
+		return out, fmt.Errorf("deploy Stellar bypasser MCMS: %w", err)
 	}
 	if discovered {
 		out.Metadata.Addresses = append(out.Metadata.Addresses, bypasser)
@@ -117,7 +117,7 @@ func runStellarDeployMCMSWithTimelock(
 		bypasser.Address,
 	)
 	if err != nil {
-		return out, fmt.Errorf("deploy/initialize Stellar timelock: %w", err)
+		return out, fmt.Errorf("deploy Stellar timelock: %w", err)
 	}
 	if discovered {
 		out.Metadata.Addresses = append(out.Metadata.Addresses, timelock)
@@ -140,6 +140,10 @@ func ensureMCM(
 		return datastore.AddressRef{}, false, err
 	}
 	if exists {
+		if liveErr := requireLiveInstance(b, chain, contractType, ref.Address); liveErr != nil {
+			return datastore.AddressRef{}, false, liveErr
+		}
+
 		b.Logger.Infow(
 			"Using existing Stellar MCMS deployment",
 			"chainSelector", chain.Selector,
@@ -191,6 +195,10 @@ func ensureTimelock(
 		return datastore.AddressRef{}, false, err
 	}
 	if exists {
+		if liveErr := requireLiveInstance(b, chain, mcmscontracts.RBACTimelock, ref.Address); liveErr != nil {
+			return datastore.AddressRef{}, false, liveErr
+		}
+
 		b.Logger.Infow(
 			"Using existing Stellar timelock deployment",
 			"chainSelector", chain.Selector,
@@ -220,6 +228,31 @@ func ensureTimelock(
 	}
 
 	return report.Output, true, nil
+}
+
+// requireLiveInstance rejects a datastore ref whose contract instance is gone,
+// for example after a network reset. It does not compare state, so later
+// configuration changes survive a rerun.
+func requireLiveInstance(
+	b operations.Bundle,
+	chain cldfstellar.Chain,
+	contractType cldf.ContractType,
+	address string,
+) error {
+	instance, err := readContractInstanceIdentity(b.GetContext(), chain.Client, address)
+	if err != nil {
+		return fmt.Errorf("check referenced %s %s: %w", contractType, address, err)
+	}
+	if !instance.Exists {
+		return fmt.Errorf(
+			"referenced %s %s has no contract instance on chain %d",
+			contractType,
+			address,
+			chain.Selector,
+		)
+	}
+
+	return nil
 }
 
 func mcmInstanceLabel(contractType cldf.ContractType) (string, error) {

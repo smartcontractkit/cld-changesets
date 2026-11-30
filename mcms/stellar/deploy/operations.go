@@ -6,6 +6,7 @@ import (
 	chainsel "github.com/smartcontractkit/chain-selectors"
 	mcmsstellar "github.com/smartcontractkit/mcms/sdk/stellar"
 	mcmstypes "github.com/smartcontractkit/mcms/types"
+	"github.com/stellar/go-stellar-sdk/xdr"
 
 	cldfstellar "github.com/smartcontractkit/chainlink-deployments-framework/chain/stellar"
 	"github.com/smartcontractkit/chainlink-deployments-framework/datastore"
@@ -26,12 +27,12 @@ type deployMCMInput struct {
 	Label        string            `json:"label"`
 }
 
-// opDeployMCM deploys (or adopts) one Stellar MCMS contract at its
-// deterministic address and ensures it is initialized with the target config.
+// opDeployMCM creates one Stellar MCMS through its constructor at its
+// deterministic address, or adopts a matching constructed instance there.
 var opDeployMCM = operations.NewOperation(
 	"op-stellar-deploy-mcm",
-	&semvers.V1_0_0,
-	"Deploys and initializes a Stellar MCMS contract",
+	&semvers.V2_0_0,
+	"Creates a Stellar MCMS through its constructor or adopts a matching instance",
 	deployStellarMCM,
 )
 
@@ -58,6 +59,22 @@ func deployStellarMCM(
 		)
 	}
 
+	instanceLabel, err := mcmInstanceLabel(in.ContractType)
+	if err != nil {
+		return datastore.AddressRef{}, err
+	}
+
+	constructor := mcmsConstructorInput{
+		Owner:         deployer.SignerAddress(),
+		ChainID:       chainID,
+		Config:        &in.Config,
+		InstanceLabel: instanceLabel,
+	}
+	args, err := mcmsConstructorArgs(constructor)
+	if err != nil {
+		return datastore.AddressRef{}, fmt.Errorf("build %s constructor arguments: %w", in.ContractType, err)
+	}
+
 	wasm, err := stellarcre.Artifact(stellarcre.MCMSWasm)
 	if err != nil {
 		return datastore.AddressRef{}, fmt.Errorf(
@@ -79,111 +96,25 @@ func deployStellarMCM(
 		return datastore.AddressRef{}, err
 	}
 
-	inspector := mcmsstellar.NewInspectorFromInvoker(deployer)
-	configurer := mcmsstellar.NewConfigurer(deployer)
-
 	contractID := identity.ContractID
-	if !identity.Existing {
-		contractID, err = deployer.DeployContractBytes(
-			b.GetContext(),
-			wasm,
-			identity.Salt,
-		)
-		if err != nil {
-			return datastore.AddressRef{}, fmt.Errorf(
-				"deploy %s: %w",
-				in.ContractType,
-				err,
-			)
-		}
-
-		if contractID != identity.ContractID {
-			return datastore.AddressRef{}, fmt.Errorf(
-				"deploy %s: expected deterministic contract ID %s, got %s",
-				in.ContractType,
-				identity.ContractID,
-				contractID,
-			)
-		}
-	} else {
+	if identity.Existing {
 		b.Logger.Infow(
-			"Adopted existing deterministic Stellar MCMS deployment",
+			"Adopting existing deterministic Stellar MCMS deployment",
 			"chainSelector", chain.Selector,
 			"contractType", in.ContractType,
 			"contractID", contractID,
 			"qualifier", in.Qualifier,
-			"saltAttempt", identity.Attempt,
 		)
-	}
 
-	owner, err := inspector.GetOwner(b.GetContext(), contractID)
-	if err != nil {
-		return datastore.AddressRef{}, fmt.Errorf(
-			"read owner for Stellar MCMS %s: %w",
-			contractID,
-			err,
-		)
-	}
-
-	if owner == nil {
-		instanceLabel, err := mcmInstanceLabel(in.ContractType)
-		if err != nil {
-			return datastore.AddressRef{}, err
-		}
-
-		err = initializeMCMS(
-			b.GetContext(),
-			deployer,
-			initializeMCMSInput{
-				ContractID:    contractID,
-				Owner:         deployer.SignerAddress(),
-				ChainID:       chainID,
-				Config:        &in.Config,
-				InstanceLabel: instanceLabel,
-			},
-		)
-		if err != nil {
-			return datastore.AddressRef{}, fmt.Errorf(
-				"initialize %s at %s: %w",
-				in.ContractType,
-				contractID,
-				err,
-			)
+		if err = adoptMCMS(b, deployer, contractID, constructor); err != nil {
+			return datastore.AddressRef{}, fmt.Errorf("adopt %s at %s: %w", in.ContractType, contractID, err)
 		}
 	} else {
-		currentConfig, err := inspector.GetConfig(b.GetContext(), contractID)
-		if err != nil {
-			return datastore.AddressRef{}, fmt.Errorf(
-				"read config for Stellar MCMS %s: %w",
-				contractID,
-				err,
-			)
+		if err = createAtIdentity(b, deployer, wasm, identity, args); err != nil {
+			return datastore.AddressRef{}, fmt.Errorf("deploy %s: %w", in.ContractType, err)
 		}
-
-		if !in.Config.Equals(currentConfig) {
-			if *owner != deployer.SignerAddress() {
-				return datastore.AddressRef{}, fmt.Errorf(
-					"stellar MCMS %s config differs but owner %s does not match deployer %s",
-					contractID,
-					*owner,
-					deployer.SignerAddress(),
-				)
-			}
-
-			_, err = configurer.SetConfig(
-				b.GetContext(),
-				contractID,
-				&in.Config,
-				true,
-			)
-			if err != nil {
-				return datastore.AddressRef{}, fmt.Errorf(
-					"set config for %s at %s: %w",
-					in.ContractType,
-					contractID,
-					err,
-				)
-			}
+		if err = verifyMCMSConstructed(b.GetContext(), deployer, contractID, constructor); err != nil {
+			return datastore.AddressRef{}, fmt.Errorf("read back %s at %s: %w", in.ContractType, contractID, err)
 		}
 	}
 
@@ -196,6 +127,65 @@ func deployStellarMCM(
 	), nil
 }
 
+// adoptMCMS accepts a constructed MCMS found without a datastore ref. Owner,
+// network ID and label must be set as the constructor would set them. A
+// drifted signer config is repaired only while the deployer still owns it.
+func adoptMCMS(
+	b operations.Bundle,
+	deployer *stellardeployment.Deployer,
+	contractID string,
+	want mcmsConstructorInput,
+) error {
+	state, err := readMCMSState(b.GetContext(), deployer, contractID)
+	if err != nil {
+		return err
+	}
+	if err = requireMCMSIdentity(state, want); err != nil {
+		return err
+	}
+	if mcmsConfigEquals(state.Config, want.Config) {
+		return nil
+	}
+
+	if *state.Owner != deployer.SignerAddress() {
+		return fmt.Errorf(
+			"config differs but owner %s does not match deployer %s",
+			*state.Owner,
+			deployer.SignerAddress(),
+		)
+	}
+
+	if _, err = mcmsstellar.NewConfigurer(deployer).SetConfig(b.GetContext(), contractID, want.Config, true); err != nil {
+		return fmt.Errorf("set config: %w", err)
+	}
+
+	return nil
+}
+
+// createAtIdentity creates the contract through its constructor and checks
+// that it landed at the predicted address.
+func createAtIdentity(
+	b operations.Bundle,
+	deployer *stellardeployment.Deployer,
+	wasm []byte,
+	identity deploymentIdentity,
+	args []xdr.ScVal,
+) error {
+	contractID, err := deployer.DeployContractBytesWithArgs(b.GetContext(), wasm, identity.Salt, args)
+	if err != nil {
+		return err
+	}
+	if contractID != identity.ContractID {
+		return fmt.Errorf(
+			"expected deterministic contract ID %s, got %s",
+			identity.ContractID,
+			contractID,
+		)
+	}
+
+	return nil
+}
+
 type deployTimelockInput struct {
 	MinDelay  uint64 `json:"minDelay"`
 	Proposer  string `json:"proposer"`
@@ -205,13 +195,13 @@ type deployTimelockInput struct {
 	Label     string `json:"label"`
 }
 
-// opDeployTimelock deploys (or adopts) the Stellar RBAC timelock at its
-// deterministic address and ensures it is initialized with the MCMS role
-// topology.
+// opDeployTimelock creates the Stellar RBAC timelock through its constructor
+// at its deterministic address, or adopts a matching constructed instance
+// there.
 var opDeployTimelock = operations.NewOperation(
 	"op-stellar-deploy-timelock",
-	&semvers.V1_0_0,
-	"Deploys and initializes the Stellar RBAC timelock",
+	&semvers.V2_0_0,
+	"Creates the Stellar RBAC timelock through its constructor or adopts a matching instance",
 	deployStellarTimelock,
 )
 
@@ -227,6 +217,12 @@ func deployStellarTimelock(
 			chain.Selector,
 			err,
 		)
+	}
+
+	constructor := timelockRoleTopology(in.MinDelay, in.Proposer, in.Canceller, in.Bypasser)
+	args, err := timelockConstructorArgs(constructor)
+	if err != nil {
+		return datastore.AddressRef{}, fmt.Errorf("build timelock constructor arguments: %w", err)
 	}
 
 	wasm, err := stellarcre.Artifact(stellarcre.TimelockWasm)
@@ -250,81 +246,20 @@ func deployStellarTimelock(
 		return datastore.AddressRef{}, err
 	}
 
-	timelockInspector := mcmsstellar.NewTimelockInspectorFromInvoker(deployer)
-
 	contractID := identity.ContractID
-	if !identity.Existing {
-		contractID, err = deployer.DeployContractBytes(
-			b.GetContext(),
-			wasm,
-			identity.Salt,
-		)
-		if err != nil {
-			return datastore.AddressRef{}, fmt.Errorf(
-				"deploy timelock: %w",
-				err,
-			)
-		}
-
-		if contractID != identity.ContractID {
-			return datastore.AddressRef{}, fmt.Errorf(
-				"deploy timelock: expected deterministic contract ID %s, got %s",
-				identity.ContractID,
-				contractID,
-			)
-		}
-	} else {
+	if identity.Existing {
 		b.Logger.Infow(
-			"Adopted existing deterministic Stellar timelock deployment",
+			"Adopting existing deterministic Stellar timelock deployment",
 			"chainSelector", chain.Selector,
 			"contractID", contractID,
 			"qualifier", in.Qualifier,
-			"saltAttempt", identity.Attempt,
 		)
+	} else if err = createAtIdentity(b, deployer, wasm, identity, args); err != nil {
+		return datastore.AddressRef{}, fmt.Errorf("deploy timelock: %w", err)
 	}
 
-	initialized := false
-	if identity.Existing {
-		initialized, err = timelockInspector.IsInitialized(
-			b.GetContext(),
-			contractID,
-		)
-		if err != nil {
-			return datastore.AddressRef{}, fmt.Errorf(
-				"inspect Stellar timelock %s initialization: %w",
-				contractID,
-				err,
-			)
-		}
-	}
-
-	if !initialized {
-		err = initializeTimelock(
-			b.GetContext(),
-			deployer,
-			initializeTimelockInput{
-				ContractID: contractID,
-				MinDelay:   in.MinDelay,
-				Proposers: []string{
-					in.Proposer,
-				},
-				Cancellers: []string{
-					in.Proposer,
-					in.Canceller,
-					in.Bypasser,
-				},
-				Bypassers: []string{
-					in.Bypasser,
-				},
-			},
-		)
-		if err != nil {
-			return datastore.AddressRef{}, fmt.Errorf(
-				"initialize timelock at %s: %w",
-				contractID,
-				err,
-			)
-		}
+	if err = requireTimelockConstructed(b.GetContext(), deployer, contractID, constructor); err != nil {
+		return datastore.AddressRef{}, fmt.Errorf("read back timelock at %s: %w", contractID, err)
 	}
 
 	return newAddressRef(

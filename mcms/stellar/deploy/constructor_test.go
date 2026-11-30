@@ -5,12 +5,10 @@ import (
 	"testing"
 
 	"github.com/stellar/go-stellar-sdk/strkey"
-	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 
 	"github.com/ethereum/go-ethereum/common"
 	chainselectors "github.com/smartcontractkit/chain-selectors"
-	stellarmocks "github.com/smartcontractkit/mcms/sdk/stellar/mocks"
 	mcmstypes "github.com/smartcontractkit/mcms/types"
 )
 
@@ -43,21 +41,28 @@ func testInitMCMSConfig(t *testing.T) mcmstypes.Config {
 	return cfg
 }
 
-func TestInitializeMCMS_NilInvoker(t *testing.T) {
-	t.Parallel()
-
-	err := initializeMCMS(t.Context(), nil, initializeMCMSInput{})
-
-	require.ErrorContains(t, err, "invoker is nil")
-}
-
-func TestInitializeMCMS_InvalidInput(t *testing.T) {
+func TestMCMSConstructorArgs_Valid(t *testing.T) {
 	t.Parallel()
 
 	cfg := testInitMCMSConfig(t)
 
-	valid := initializeMCMSInput{
-		ContractID:    testInitContractID(t, 1),
+	args, err := mcmsConstructorArgs(mcmsConstructorInput{
+		Owner:         testStellarAccountAddress(t),
+		ChainID:       chainselectors.STELLAR_LOCALNET.ChainID,
+		Config:        &cfg,
+		InstanceLabel: "proposer",
+	})
+
+	require.NoError(t, err)
+	require.Len(t, args, 7)
+}
+
+func TestMCMSConstructorArgs_InvalidInput(t *testing.T) {
+	t.Parallel()
+
+	cfg := testInitMCMSConfig(t)
+
+	valid := mcmsConstructorInput{
 		Owner:         testStellarAccountAddress(t),
 		ChainID:       chainselectors.STELLAR_LOCALNET.ChainID,
 		Config:        &cfg,
@@ -66,54 +71,47 @@ func TestInitializeMCMS_InvalidInput(t *testing.T) {
 
 	tests := []struct {
 		name    string
-		mutate  func(*initializeMCMSInput)
+		mutate  func(*mcmsConstructorInput)
 		wantErr string
 	}{
 		{
-			name: "empty contract ID",
-			mutate: func(in *initializeMCMSInput) {
-				in.ContractID = ""
-			},
-			wantErr: "contract ID is empty",
-		},
-		{
 			name: "empty owner",
-			mutate: func(in *initializeMCMSInput) {
+			mutate: func(in *mcmsConstructorInput) {
 				in.Owner = ""
 			},
 			wantErr: "owner is empty",
 		},
 		{
 			name: "empty chain ID",
-			mutate: func(in *initializeMCMSInput) {
+			mutate: func(in *mcmsConstructorInput) {
 				in.ChainID = ""
 			},
 			wantErr: "chain ID is empty",
 		},
 		{
 			name: "nil config",
-			mutate: func(in *initializeMCMSInput) {
+			mutate: func(in *mcmsConstructorInput) {
 				in.Config = nil
 			},
 			wantErr: "config is nil",
 		},
 		{
 			name: "empty instance label",
-			mutate: func(in *initializeMCMSInput) {
+			mutate: func(in *mcmsConstructorInput) {
 				in.InstanceLabel = ""
 			},
 			wantErr: "instance label is empty",
 		},
 		{
 			name: "instance label too long",
-			mutate: func(in *initializeMCMSInput) {
+			mutate: func(in *mcmsConstructorInput) {
 				in.InstanceLabel = strings.Repeat("a", 33)
 			},
 			wantErr: "exceeds 32 bytes",
 		},
 		{
 			name: "invalid config",
-			mutate: func(in *initializeMCMSInput) {
+			mutate: func(in *mcmsConstructorInput) {
 				invalidConfig := mcmstypes.Config{}
 				in.Config = &invalidConfig
 			},
@@ -121,7 +119,7 @@ func TestInitializeMCMS_InvalidInput(t *testing.T) {
 		},
 		{
 			name: "unknown chain ID",
-			mutate: func(in *initializeMCMSInput) {
+			mutate: func(in *mcmsConstructorInput) {
 				in.ChainID = "unknown-chain-id"
 			},
 			wantErr: "get stellar network passphrase from chain ID",
@@ -132,87 +130,69 @@ func TestInitializeMCMS_InvalidInput(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			dependency := stellarmocks.NewInvoker(t)
-
 			input := valid
 			tt.mutate(&input)
 
-			err := initializeMCMS(t.Context(), dependency, input)
+			_, err := mcmsConstructorArgs(input)
 
 			require.ErrorContains(t, err, tt.wantErr)
-			dependency.AssertNotCalled(t, "InvokeContract", mock.Anything, mock.Anything, mock.Anything, mock.Anything)
 		})
 	}
 }
 
-func TestInitializeTimelock_NilInvoker(t *testing.T) {
-	t.Parallel()
-
-	err := initializeTimelock(t.Context(), nil, initializeTimelockInput{})
-
-	require.ErrorContains(t, err, "invoker is nil")
-}
-
-func TestInitializeTimelock_InvalidInput(t *testing.T) {
+func TestTimelockConstructorArgs_InvalidInput(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
 		name    string
-		mutate  func(*testing.T, *initializeTimelockInput)
+		mutate  func(*testing.T, *timelockConstructorInput)
 		wantErr string
 	}{
 		{
-			name: "empty contract ID",
-			mutate: func(_ *testing.T, in *initializeTimelockInput) {
-				in.ContractID = ""
-			},
-			wantErr: "contract ID is empty",
-		},
-		{
 			name: "empty proposers",
-			mutate: func(_ *testing.T, in *initializeTimelockInput) {
+			mutate: func(_ *testing.T, in *timelockConstructorInput) {
 				in.Proposers = nil
 			},
 			wantErr: "proposers are empty",
 		},
 		{
 			name: "empty cancellers",
-			mutate: func(_ *testing.T, in *initializeTimelockInput) {
+			mutate: func(_ *testing.T, in *timelockConstructorInput) {
 				in.Cancellers = nil
 			},
 			wantErr: "cancellers are empty",
 		},
 		{
 			name: "empty bypassers",
-			mutate: func(_ *testing.T, in *initializeTimelockInput) {
+			mutate: func(_ *testing.T, in *timelockConstructorInput) {
 				in.Bypassers = nil
 			},
 			wantErr: "bypassers are empty",
 		},
 		{
 			name: "empty proposer address",
-			mutate: func(_ *testing.T, in *initializeTimelockInput) {
+			mutate: func(_ *testing.T, in *timelockConstructorInput) {
 				in.Proposers = []string{""}
 			},
 			wantErr: "proposers[0] is empty",
 		},
 		{
 			name: "empty canceller address",
-			mutate: func(_ *testing.T, in *initializeTimelockInput) {
+			mutate: func(_ *testing.T, in *timelockConstructorInput) {
 				in.Cancellers = []string{""}
 			},
 			wantErr: "cancellers[0] is empty",
 		},
 		{
 			name: "empty bypasser address",
-			mutate: func(_ *testing.T, in *initializeTimelockInput) {
+			mutate: func(_ *testing.T, in *timelockConstructorInput) {
 				in.Bypassers = []string{""}
 			},
 			wantErr: "bypassers[0] is empty",
 		},
 		{
 			name: "duplicate proposer",
-			mutate: func(t *testing.T, in *initializeTimelockInput) {
+			mutate: func(t *testing.T, in *timelockConstructorInput) {
 				t.Helper()
 				address := testInitContractID(t, 90)
 				in.Proposers = []string{address, address}
@@ -221,7 +201,7 @@ func TestInitializeTimelock_InvalidInput(t *testing.T) {
 		},
 		{
 			name: "duplicate canceller",
-			mutate: func(t *testing.T, in *initializeTimelockInput) {
+			mutate: func(t *testing.T, in *timelockConstructorInput) {
 				t.Helper()
 				address := testInitContractID(t, 91)
 				in.Cancellers = []string{address, address}
@@ -230,7 +210,7 @@ func TestInitializeTimelock_InvalidInput(t *testing.T) {
 		},
 		{
 			name: "duplicate bypasser",
-			mutate: func(t *testing.T, in *initializeTimelockInput) {
+			mutate: func(t *testing.T, in *timelockConstructorInput) {
 				t.Helper()
 				address := testInitContractID(t, 92)
 				in.Bypassers = []string{address, address}
@@ -243,10 +223,7 @@ func TestInitializeTimelock_InvalidInput(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			dependency := stellarmocks.NewInvoker(t)
-
-			input := initializeTimelockInput{
-				ContractID: testInitContractID(t, 10),
+			input := timelockConstructorInput{
 				MinDelay:   123,
 				Proposers:  []string{testInitContractID(t, 20)},
 				Cancellers: []string{testInitContractID(t, 30)},
@@ -254,10 +231,9 @@ func TestInitializeTimelock_InvalidInput(t *testing.T) {
 			}
 			tt.mutate(t, &input)
 
-			err := initializeTimelock(t.Context(), dependency, input)
+			_, err := timelockConstructorArgs(input)
 
 			require.ErrorContains(t, err, tt.wantErr)
-			dependency.AssertNotCalled(t, "InvokeContract", mock.Anything, mock.Anything, mock.Anything, mock.Anything)
 		})
 	}
 }
