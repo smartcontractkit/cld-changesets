@@ -136,6 +136,10 @@ linters:
           - staticcheck
         text: "SA1019:.*aws-sdk-go.*is deprecated"
         path: (.+)\.go
+      - linters:
+          - staticcheck
+        text: "SA1019:.*AddressBook is deprecated"
+        path: (.+)\.go
     paths:
       - third_party$
       - builtin$
