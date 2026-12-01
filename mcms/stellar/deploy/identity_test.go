@@ -1,11 +1,13 @@
 package stellardeploy
 
 import (
+	"crypto/sha256"
 	"errors"
 	"testing"
 
 	protocolrpc "github.com/stellar/go-stellar-sdk/protocols/rpc"
 	"github.com/stellar/go-stellar-sdk/strkey"
+	"github.com/stellar/go-stellar-sdk/xdr"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 
@@ -49,25 +51,15 @@ func TestDeriveDeploymentSalt(t *testing.T) {
 
 	contractType := mcmscontracts.ProposerManyChainMultisig
 
-	first := deriveDeploymentSalt(contractType, "", 0)
+	first := deriveDeploymentSalt(contractType, "")
 
-	t.Run("stable", func(t *testing.T) {
+	t.Run("matches the salt existing deployments used", func(t *testing.T) {
 		t.Parallel()
 
 		require.Equal(
 			t,
+			sha256.Sum256([]byte("chainlink:stellar:mcms:ProposerManyChainMultiSig::1.0.0")),
 			first,
-			deriveDeploymentSalt(contractType, "", 0),
-		)
-	})
-
-	t.Run("attempt changes salt", func(t *testing.T) {
-		t.Parallel()
-
-		require.NotEqual(
-			t,
-			first,
-			deriveDeploymentSalt(contractType, "", 1),
 		)
 	})
 
@@ -77,7 +69,7 @@ func TestDeriveDeploymentSalt(t *testing.T) {
 		require.NotEqual(
 			t,
 			first,
-			deriveDeploymentSalt(contractType, "qualified", 0),
+			deriveDeploymentSalt(contractType, "qualified"),
 		)
 	})
 
@@ -87,11 +79,7 @@ func TestDeriveDeploymentSalt(t *testing.T) {
 		require.NotEqual(
 			t,
 			first,
-			deriveDeploymentSalt(
-				mcmscontracts.CancellerManyChainMultisig,
-				"",
-				0,
-			),
+			deriveDeploymentSalt(mcmscontracts.CancellerManyChainMultisig, ""),
 		)
 	})
 }
@@ -101,11 +89,7 @@ func TestComputeContractID(t *testing.T) {
 
 	deployerAddress := testStellarAccountAddress(t)
 
-	salt := deriveDeploymentSalt(
-		mcmscontracts.ProposerManyChainMultisig,
-		"",
-		0,
-	)
+	salt := deriveDeploymentSalt(mcmscontracts.ProposerManyChainMultisig, "")
 
 	first, err := computeContractID(
 		testNetworkPassphrase,
@@ -130,11 +114,7 @@ func TestComputeContractID(t *testing.T) {
 	other, err := computeContractID(
 		testNetworkPassphrase,
 		deployerAddress,
-		deriveDeploymentSalt(
-			mcmscontracts.ProposerManyChainMultisig,
-			"",
-			1,
-		),
+		deriveDeploymentSalt(mcmscontracts.ProposerManyChainMultisig, "qualified"),
 	)
 	require.NoError(t, err)
 	require.NotEqual(t, first, other)
@@ -281,11 +261,7 @@ func TestResolveDeploymentIdentity_FreeCandidate(t *testing.T) {
 	)
 	require.NoError(t, err)
 
-	wantSalt := deriveDeploymentSalt(
-		contractType,
-		qualifier,
-		0,
-	)
+	wantSalt := deriveDeploymentSalt(contractType, qualifier)
 	wantContractID, err := computeContractID(
 		testNetworkPassphrase,
 		deployerAddress,
@@ -294,9 +270,133 @@ func TestResolveDeploymentIdentity_FreeCandidate(t *testing.T) {
 	require.NoError(t, err)
 
 	require.False(t, got.Existing)
-	require.Equal(t, uint32(0), got.Attempt)
 	require.Equal(t, wantSalt, got.Salt)
 	require.Equal(t, wantContractID, got.ContractID)
+}
+
+func TestResolveDeploymentIdentity_ExistingInstance(t *testing.T) {
+	t.Parallel()
+
+	deployerAddress := testStellarAccountAddress(t)
+	contractType := mcmscontracts.ProposerManyChainMultisig
+	wasm := []byte{1, 2, 3}
+	wasmHash := xdr.Hash(sha256.Sum256(wasm))
+	otherHash := xdr.Hash(sha256.Sum256([]byte{4}))
+	initialized := &xdr.ScMap{{
+		Key: xdr.ScVal{Type: xdr.ScValTypeScvSymbol, Sym: ptr(initializedKey)},
+		Val: xdr.ScVal{Type: xdr.ScValTypeScvBool, B: ptr(true)},
+	}}
+
+	contractID, err := computeContractID(
+		testNetworkPassphrase,
+		deployerAddress,
+		deriveDeploymentSalt(contractType, ""),
+	)
+	require.NoError(t, err)
+
+	tests := []struct {
+		name       string
+		executable xdr.ContractExecutable
+		storage    *xdr.ScMap
+		wantErr    string
+	}{
+		{
+			name:       "matching initialized instance is adopted",
+			executable: wasmExecutable(wasmHash),
+			storage:    initialized,
+		},
+		{
+			name:       "different WASM",
+			executable: wasmExecutable(otherHash),
+			storage:    initialized,
+			wantErr:    "runs different WASM",
+		},
+		{
+			name:       "non-WASM executable",
+			executable: xdr.ContractExecutable{Type: xdr.ContractExecutableTypeContractExecutableStellarAsset},
+			wantErr:    "runs different WASM",
+		},
+		{
+			name:       "uninitialized instance",
+			executable: wasmExecutable(wasmHash),
+			wantErr:    "is not initialized",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			reader := ledgerReaderMock(t, instanceEntryResponse(t, contractID, tt.executable, tt.storage), nil)
+
+			got, err := resolveDeploymentIdentity(
+				t.Context(),
+				reader,
+				testNetworkPassphrase,
+				deployerAddress,
+				contractType,
+				"",
+				wasm,
+			)
+
+			reader.AssertNumberOfCalls(t, "GetLedgerEntries", 1)
+			if tt.wantErr != "" {
+				require.ErrorContains(t, err, tt.wantErr)
+				require.ErrorContains(t, err, contractID)
+
+				return
+			}
+			require.NoError(t, err)
+			require.True(t, got.Existing)
+			require.Equal(t, contractID, got.ContractID)
+		})
+	}
+}
+
+func wasmExecutable(hash xdr.Hash) xdr.ContractExecutable {
+	return xdr.ContractExecutable{
+		Type:     xdr.ContractExecutableTypeContractExecutableWasm,
+		WasmHash: &hash,
+	}
+}
+
+func instanceEntryResponse(
+	t *testing.T,
+	contractID string,
+	executable xdr.ContractExecutable,
+	storage *xdr.ScMap,
+) protocolrpc.GetLedgerEntriesResponse {
+	t.Helper()
+
+	address, err := contractScAddress(contractID)
+	require.NoError(t, err)
+
+	entry := xdr.LedgerEntryData{
+		Type: xdr.LedgerEntryTypeContractData,
+		ContractData: &xdr.ContractDataEntry{
+			Contract:   address,
+			Key:        xdr.ScVal{Type: xdr.ScValTypeScvLedgerKeyContractInstance},
+			Durability: xdr.ContractDataDurabilityPersistent,
+			Val: xdr.ScVal{
+				Type: xdr.ScValTypeScvContractInstance,
+				Instance: &xdr.ScContractInstance{
+					Executable: executable,
+					Storage:    storage,
+				},
+			},
+		},
+	}
+
+	dataXDR, err := xdr.MarshalBase64(entry)
+	require.NoError(t, err)
+
+	return protocolrpc.GetLedgerEntriesResponse{
+		Entries: []protocolrpc.LedgerEntryResult{{DataXDR: dataXDR}},
+	}
+}
+
+func ptr[T any](v T) *T {
+	return &v
 }
 
 func TestResolveDeploymentIdentity_LedgerError(t *testing.T) {
@@ -320,7 +420,7 @@ func TestResolveDeploymentIdentity_LedgerError(t *testing.T) {
 }
 
 //nolint:paralleltest // subtests share one localnet deployment and must run in order
-func TestResolveDeploymentIdentity_AdoptsExistingAndAdvancesOnCollision(
+func TestResolveDeploymentIdentity_AdoptsExistingAndRejectsCollision(
 	t *testing.T,
 ) {
 	selector := chainselectors.STELLAR_LOCALNET.Selector
@@ -368,24 +468,19 @@ func TestResolveDeploymentIdentity_AdoptsExistingAndAdvancesOnCollision(
 		require.NoError(t, err)
 
 		require.True(t, identity.Existing)
-		require.Equal(t, uint32(0), identity.Attempt)
 		require.Equal(t, proposer, identity.ContractID)
 		require.Equal(
 			t,
-			deriveDeploymentSalt(
-				mcmscontracts.ProposerManyChainMultisig,
-				qualifier,
-				0,
-			),
+			deriveDeploymentSalt(mcmscontracts.ProposerManyChainMultisig, qualifier),
 			identity.Salt,
 		)
 	})
 
-	t.Run("different wasm advances to next deterministic candidate", func(t *testing.T) {
+	t.Run("different wasm returns an error naming the address", func(t *testing.T) {
 		differentWASM := append([]byte(nil), wasm...)
 		differentWASM = append(differentWASM, 0)
 
-		identity, err := resolveDeploymentIdentity(
+		_, err := resolveDeploymentIdentity(
 			t.Context(),
 			chain.Client,
 			chain.NetworkPassphrase,
@@ -394,20 +489,9 @@ func TestResolveDeploymentIdentity_AdoptsExistingAndAdvancesOnCollision(
 			qualifier,
 			differentWASM,
 		)
-		require.NoError(t, err)
 
-		require.False(t, identity.Existing)
-		require.Equal(t, uint32(1), identity.Attempt)
-		require.NotEqual(t, proposer, identity.ContractID)
-		require.Equal(
-			t,
-			deriveDeploymentSalt(
-				mcmscontracts.ProposerManyChainMultisig,
-				qualifier,
-				1,
-			),
-			identity.Salt,
-		)
+		require.ErrorContains(t, err, "runs different WASM")
+		require.ErrorContains(t, err, proposer)
 	})
 }
 
