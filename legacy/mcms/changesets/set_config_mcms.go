@@ -86,13 +86,11 @@ func (cfg MCMSConfigV2) Validate(e cldf.Environment, selectors []uint64) error {
 				}
 			}
 		case chain_selectors.FamilySolana:
-			state, err := solstate.MaybeLoadMCMSWithTimelockState(e, []uint64{chainSelector})
-			if err != nil {
-				return err
-			}
-			_, ok := state[chainSelector]
-			if !ok {
-				return fmt.Errorf("chain selector: %d not found for MCMS state", chainSelector)
+			// GetState falls back to the DataStore and errors if the MCMS/timelock
+			// programs cannot be resolved, so a missing deployment fails here instead
+			// of producing a proposal that targets the zero (System Program) address.
+			if _, err := solstate.GetState(e, chainSelector); err != nil {
+				return fmt.Errorf("failed to load solana MCMS state for chain %d: %w", chainSelector, err)
 			}
 		case chain_selectors.FamilyAptos:
 			_, err := aptosstate.LoadMCMSAddresses(e, []uint64{chainSelector})
@@ -309,11 +307,10 @@ func setConfigSolana(
 	timelockAddressesPerChain, proposerMcmsPerChain map[uint64]string, useMCMS bool,
 ) ([]mcmstypes.BatchOperation, error) {
 	chain := e.BlockChains.SolanaChains()[chainSelector]
-	mcmsStatePerChain, err := solstate.MaybeLoadMCMSWithTimelockState(e, []uint64{chainSelector})
+	solState, err := solstate.GetState(e, chainSelector)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("failed to load solana MCMS state for chain %d: %w", chainSelector, err)
 	}
-	solState := mcmsStatePerChain[chainSelector]
 	timelockAddressesPerChain[chainSelector] = solana.ContractAddress(solState.TimelockProgram, solana.PDASeed(solState.TimelockSeed))
 	proposerMcmsPerChain[chainSelector] = solana.ContractAddress(solState.McmProgram, solana.PDASeed(solState.ProposerMcmSeed))
 	cancellerAddress := solana.ContractAddress(solState.McmProgram, solana.PDASeed(solState.CancellerMcmSeed))

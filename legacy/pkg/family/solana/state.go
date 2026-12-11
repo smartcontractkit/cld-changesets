@@ -155,11 +155,17 @@ func GetState(env cldf.Environment, selector uint64) (*MCMSWithTimelockState, er
 	addresses, err := env.ExistingAddresses.AddressesForChain(selector) //nolint:staticcheck // SA1019: AddressBook deprecated; primary path still reads ExistingAddresses before DataStore fallback.
 	if err == nil {
 		solanaState, loadErr := MaybeLoadMCMSWithTimelockChainState(chain, addresses)
-		if loadErr == nil {
+		switch {
+		case loadErr != nil:
+			err1 = loadErr
+			env.Logger.Warnf("failed to load MCMSState from address book for selector %d: %v; falling back to DataStore", selector, loadErr)
+		case solanaState.hasMCMSWithTimelock():
 			return solanaState, nil
+		default:
+			// The address book has entries for this chain, but not the MCMS stack
+			// (e.g. it was deployed with a DataStore-only changeset).
+			env.Logger.Warnf("address book for selector %d has no MCMS/timelock programs; falling back to DataStore", selector)
 		}
-		err1 = loadErr
-		env.Logger.Warnf("failed to load MCMSState from address book for selector %d: %v; falling back to DataStore", selector, loadErr)
 	} else if !errors.Is(err, cldf.ErrChainNotFound) {
 		return nil, fmt.Errorf("failed to get addresses for chain %d: %w", selector, err)
 	} else {
@@ -183,7 +189,20 @@ func GetState(env cldf.Environment, selector uint64) (*MCMSWithTimelockState, er
 		return nil, fmt.Errorf("failed to load solana state: %w", err2)
 	}
 
+	if !solanaState.hasMCMSWithTimelock() {
+		return nil, fmt.Errorf("MCMS and timelock programs not found for solana chain %d in address book or DataStore", selector)
+	}
+
 	return solanaState, nil
+}
+
+// hasMCMSWithTimelock reports whether both the MCM and timelock programs were resolved.
+// The Maybe* loaders return a zero-valued state rather than an error when no refs match,
+// and a zero solana.PublicKey is the System Program, so callers must not use such a state
+// to build instructions.
+func (s *MCMSWithTimelockState) hasMCMSWithTimelock() bool {
+	return s != nil && s.MCMSWithTimelockPrograms != nil &&
+		!s.McmProgram.IsZero() && !s.TimelockProgram.IsZero()
 }
 
 // MCMSWithTimelockState holds the Go bindings for a MCMSWithTimelock contract deployment.
