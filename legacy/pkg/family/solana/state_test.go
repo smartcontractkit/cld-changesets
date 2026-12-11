@@ -159,7 +159,7 @@ func TestGetState(t *testing.T) {
 	// Mirrors a DataStore-only deployment (no address book entries), with each
 	// ref duplicated under two qualifiers.
 	mcmsRefs := func(selector uint64) []datastore.AddressRef {
-		var refs []datastore.AddressRef
+		refs := make([]datastore.AddressRef, 0, 6)
 		for _, q := range []string{"", "contract://mcmsv2"} {
 			refs = append(refs,
 				datastore.AddressRef{ChainSelector: selector, Qualifier: q, Version: &semvers.V1_0_0,
