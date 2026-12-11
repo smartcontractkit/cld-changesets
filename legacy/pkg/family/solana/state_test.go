@@ -148,6 +148,85 @@ func TestGetState(t *testing.T) {
 		_, err := GetState(*env, chainsel.SOLANA_DEVNET.Selector)
 		require.ErrorContains(t, err, "no DataStore available")
 	})
+
+	const (
+		mcmProgramAddr      = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+		timelockProgramAddr = "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL"
+		proposerSeed        = "jZqmHMPZ3eWhnyb2srQ2tIO8PSrlk0jP"
+		timelockSeed        = "JCZny2WrBYp6e5mp3ENKkzpQjF3VJTfY"
+	)
+
+	// Mirrors a DataStore-only deployment (no address book entries), with each
+	// ref duplicated under two qualifiers.
+	mcmsRefs := func(selector uint64) []datastore.AddressRef {
+		refs := make([]datastore.AddressRef, 0, 6)
+		for _, q := range []string{"", "contract://mcmsv2"} {
+			refs = append(refs,
+				datastore.AddressRef{ChainSelector: selector, Qualifier: q, Version: &semvers.V1_0_0,
+					Type: datastore.ContractType(mcmscontracts.ProposerManyChainMultisig), Address: mcmProgramAddr + "." + proposerSeed},
+				datastore.AddressRef{ChainSelector: selector, Qualifier: q, Version: &semvers.V1_0_0,
+					Type: datastore.ContractType(mcmscontracts.RBACTimelockProgram), Address: timelockProgramAddr},
+				datastore.AddressRef{ChainSelector: selector, Qualifier: q, Version: &semvers.V1_0_0,
+					Type: datastore.ContractType(mcmscontracts.RBACTimelock), Address: timelockProgramAddr + "." + timelockSeed},
+			)
+		}
+
+		return refs
+	}
+
+	envWithDataStore := func(t *testing.T, ab cldf.AddressBook, selector uint64, refs []datastore.AddressRef) cldf.Environment {
+		t.Helper()
+		ds := datastore.NewMemoryDataStore()
+		for _, r := range refs {
+			require.NoError(t, ds.Addresses().Add(r))
+		}
+
+		return *cldf.NewEnvironment("test", logger.Nop(), ab, ds.Seal(), nil, nil,
+			func() context.Context { return t.Context() }, ocr.OCRSecrets{}, testSolanaChains(selector))
+	}
+
+	assertMCMSState := func(t *testing.T, got *MCMSWithTimelockState) {
+		t.Helper()
+		require.Equal(t, solana.MustPublicKeyFromBase58(mcmProgramAddr), got.McmProgram)
+		require.Equal(t, solana.MustPublicKeyFromBase58(timelockProgramAddr), got.TimelockProgram)
+		var wantProposerSeed, wantTimelockSeed PDASeed
+		copy(wantProposerSeed[:], proposerSeed)
+		copy(wantTimelockSeed[:], timelockSeed)
+		require.Equal(t, wantProposerSeed, got.ProposerMcmSeed)
+		require.Equal(t, wantTimelockSeed, got.TimelockSeed)
+	}
+
+	t.Run("address book miss falls back to DataStore", func(t *testing.T) {
+		t.Parallel()
+		sel := chainsel.SOLANA_MAINNET.Selector
+		env := envWithDataStore(t, cldf.NewMemoryAddressBook(), sel, mcmsRefs(sel))
+
+		got, err := GetState(env, sel)
+		require.NoError(t, err)
+		assertMCMSState(t, got)
+	})
+
+	t.Run("address book without MCMS falls back to DataStore", func(t *testing.T) {
+		t.Parallel()
+		sel := chainsel.SOLANA_MAINNET.Selector
+		ab := cldf.NewMemoryAddressBook()
+		require.NoError(t, ab.Save(sel, "SysvarRent111111111111111111111111111111111",
+			cldf.NewTypeAndVersion("SomeOtherProgram", semvers.V1_0_0)))
+		env := envWithDataStore(t, ab, sel, mcmsRefs(sel))
+
+		got, err := GetState(env, sel)
+		require.NoError(t, err)
+		assertMCMSState(t, got)
+	})
+
+	t.Run("MCMS missing from address book and DataStore", func(t *testing.T) {
+		t.Parallel()
+		sel := chainsel.SOLANA_MAINNET.Selector
+		env := envWithDataStore(t, cldf.NewMemoryAddressBook(), sel, nil)
+
+		_, err := GetState(env, sel)
+		require.ErrorContains(t, err, "MCMS and timelock programs not found")
+	})
 }
 
 func TestMCMSWithTimelockPrograms_GetStateFromType(t *testing.T) {
