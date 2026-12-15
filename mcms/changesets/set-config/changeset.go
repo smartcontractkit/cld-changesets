@@ -96,7 +96,11 @@ func buildSetConfigOutput(
 
 	builder := cldf.NewOutputBuilder(e, ds)
 	if mcmsInput != nil {
-		builder = builder.WithTimelockProposal(*mcmsInput, agg.BatchOps)
+		// Keep each family sequence's batch operations as returned instead of merging
+		// them per chain. Solana returns one batch per MCM contract because scheduling
+		// a single batch holding the setConfig instructions of all three contracts
+		// exhausts the timelock program's heap ("memory allocation failed, out of memory").
+		builder = builder.WithTimelockProposal(*mcmsInput, agg.BatchOps, cldf.WithoutMergeBatchOpsPerChain())
 	}
 
 	out, buildErr := builder.Build()
