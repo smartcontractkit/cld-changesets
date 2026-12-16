@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.10.0](https://github.com/smartcontractkit/cld-changesets/compare/v0.9.1...v0.10.0) (2026-12-16)
+
+
+### Features
+
+* **mcms/stellar:** create MCMS and Timelock through constructors ([#131](https://github.com/smartcontractkit/cld-changesets/issues/131)) ([c6ef884](https://github.com/smartcontractkit/cld-changesets/commit/c6ef884e598c27809b1150e709c8601bf87961c9))
+
+
+### Bug Fixes
+
+* Update solana mcms set-config to avoid op batching like legacy changeset ([#134](https://github.com/smartcontractkit/cld-changesets/issues/134)) ([479df14](https://github.com/smartcontractkit/cld-changesets/commit/479df142ff7e151f4dfda1291cabc2e87a73431b))
+
 ## [0.9.1](https://github.com/smartcontractkit/cld-changesets/compare/v0.9.0...v0.9.1) (2026-10-06)
 
 
