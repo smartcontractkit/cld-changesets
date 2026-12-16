@@ -115,6 +115,21 @@ func TestChangeset(t *testing.T) {
 			t, selector, mcmsState, output.MCMSTimelockProposals[0],
 			mcmstypes.TimelockActionBypass, mcmstypes.NewDuration(0), "proposal only",
 		)
+
+		// One batch per MCM contract, never merged per chain: a single timelock
+		// operation holding all three setConfig flows exhausts the timelock
+		// program's heap when it is scheduled.
+		ops := output.MCMSTimelockProposals[0].Operations
+		require.Len(t, ops, 3)
+		for i, contractType := range []cldf.ContractType{
+			mcmscontracts.ProposerManyChainMultisig,
+			mcmscontracts.CancellerManyChainMultisig,
+			mcmscontracts.BypasserManyChainMultisig,
+		} {
+			for _, tx := range ops[i].Transactions {
+				require.Equal(t, string(contractType), tx.ContractType, "operation %d", i)
+			}
+		}
 	})
 }
 
