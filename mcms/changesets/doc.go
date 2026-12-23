@@ -11,6 +11,7 @@
 //   - deploy-custom-topology — deploy an arbitrary MCMS topology
 //   - transfer-to-timelock — transfer contract ownership to a timelock
 //   - firedrill — MCMS firedrill operations
+//   - cancel-operation — cancel scheduled Timelock operations by operation id
 //
 // Import path pattern:
 //
