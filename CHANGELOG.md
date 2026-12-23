@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.11.0](https://github.com/smartcontractkit/cld-changesets/compare/v0.10.0...v0.11.0) (2026-12-23)
+
+
+### Features
+
+* add mcms.CancelOperation changeset ([#136](https://github.com/smartcontractkit/cld-changesets/issues/136)) ([9a3e64b](https://github.com/smartcontractkit/cld-changesets/commit/9a3e64b6bd6b9f3c0083e8f84c7cba96ce8673fe))
+
 ## [0.10.0](https://github.com/smartcontractkit/cld-changesets/compare/v0.9.1...v0.10.0) (2026-12-16)
 
 
