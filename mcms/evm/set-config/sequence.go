@@ -75,15 +75,25 @@ func runEVMSetConfig(
 		return sequenceutils.OnChainOutput{}, nil
 	}
 
-	batch, err := opscontract.NewBatchOperationFromWrites(writes)
-	if err != nil {
-		return sequenceutils.OnChainOutput{}, err
+	// One batch per MCM contract instead of one batch holding all three setConfig calls.
+	// Executing a single batch must fit every setConfig in one transaction, and on chains
+	// with expensive storage writes (e.g. Tempo) the three calls together exceed the gas cap.
+	batches := make([]mcmstypes.BatchOperation, 0, len(writes))
+	for _, write := range writes {
+		batch, err := opscontract.NewBatchOperationFromWrites([]opscontract.WriteOutput{write})
+		if err != nil {
+			return sequenceutils.OnChainOutput{}, err
+		}
+		if len(batch.Transactions) == 0 {
+			continue
+		}
+		batches = append(batches, batch)
 	}
-	if len(batch.Transactions) == 0 {
+	if len(batches) == 0 {
 		return sequenceutils.OnChainOutput{}, nil
 	}
 
-	return sequenceutils.OnChainOutput{BatchOps: []mcmstypes.BatchOperation{batch}}, nil
+	return sequenceutils.OnChainOutput{BatchOps: batches}, nil
 }
 
 func setConfigTargets(e cldf.Environment, configs []setconfig.ContractSetConfig) ([]MCMSetConfigTarget, error) {

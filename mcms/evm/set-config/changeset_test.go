@@ -405,7 +405,19 @@ func TestChangeset_EVM_BuildsProposalWithoutExecute(t *testing.T) {
 	output, ok := rt.State().Outputs[taskID]
 	require.True(t, ok)
 	require.Len(t, output.MCMSTimelockProposals, 1)
-	require.NotEmpty(t, output.MCMSTimelockProposals[0].Operations)
+
+	// One operation per MCM role, so each timelock execution holds a single setConfig call.
+	ops := output.MCMSTimelockProposals[0].Operations
+	require.Len(t, ops, 3)
+	for i, contractType := range []cldf.ContractType{
+		mcmscontracts.ProposerManyChainMultisig,
+		mcmscontracts.CancellerManyChainMultisig,
+		mcmscontracts.BypasserManyChainMultisig,
+	} {
+		require.Equal(t, mcmstypes.ChainSelector(selector), ops[i].ChainSelector)
+		require.Len(t, ops[i].Transactions, 1)
+		require.Equal(t, string(contractType), ops[i].Transactions[0].ContractType)
+	}
 }
 
 func contractRef(chainSelector uint64, contractType cldf.ContractType, qualifier string) refkey.RefKey {
